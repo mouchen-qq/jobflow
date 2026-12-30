@@ -44,7 +44,8 @@ class Services
         abort_unless($res['refresh_token'], 422);
         $s->update(['data' => ['refresh_token' => $res['refresh_token']] + $s->data]);
 
-        return redirect('/');
+        // Keep the browser on the Next.js origin behind the API proxy.
+        return new \Illuminate\Http\RedirectResponse('/');
     }
 
     public function disconnect()

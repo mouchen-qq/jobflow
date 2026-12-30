@@ -16,6 +16,23 @@ class ExampleTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_google_callback_returns_to_the_frontend_origin(): void
+    {
+        Http::preventStrayRequests();
+        Http::fake([\App\Services::TOKEN => Http::response([
+            'access_token' => 'fake-access', 'refresh_token' => 'fake-refresh',
+        ])]);
+        $this->actingAs(User::factory()->create())->getJson('/api/state')->assertOk();
+        Setting::first()->update(['data' => [
+            'client_id' => 'fake', 'client_secret' => 'fake',
+            'redirect_uri' => 'http://127.0.0.1:3000/api/callback',
+        ]]);
+        $this->withSession(['oauth' => 'test-state'])
+            ->get('http://127.0.0.1:8000/api/callback?state=test-state&code=fake')
+            ->assertStatus(302)->assertHeader('Location', '/');
+        $this->getJson('/api/state')->assertJsonPath('settings.connected', true);
+    }
+
     public function test_pipeline(): void
     {
         Http::preventStrayRequests();

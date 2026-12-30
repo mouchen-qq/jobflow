@@ -1,4 +1,5 @@
 "use client";
+import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import {
   Layers,
@@ -47,9 +48,16 @@ async function api(path: string, data?: Row, method = data ? "POST" : "GET") {
   const result = await res
     .json()
     .catch(() => ({ message: "Service indisponible" }));
+  if (res.status === 401 && location.pathname !== "/connexion")
+    location.replace("/connexion?retour=" + encodeURIComponent(location.pathname));
   if (result.csrf) csrf = result.csrf;
   if (!res.ok || result.message) throw Error(result.message || "Erreur");
   return result;
+}
+const paths = ["/", "/entreprises", "/candidatures", "/cv", "/parametres"];
+function destination() {
+  const next = new URLSearchParams(location.search).get("retour") ?? "/";
+  return paths.includes(next) ? next : "/";
 }
 const sections = [
   "Tableau de bord",
@@ -232,7 +240,7 @@ async function download(rows: Row[], type: "csv" | "xlsx") {
 export default function Page() {
   const [data, setData] = useState<Data>(),
     [ready, setReady] = useState(false),
-    [page, go] = useState(0),
+    [failed, setFailed] = useState(false),
     [q, query] = useState(""),
     [tag, filter] = useState(""),
     [priority, prioritize] = useState(""),
@@ -247,6 +255,11 @@ export default function Page() {
     [approved, approve] = useState<string[]>([]),
     [busy, loading] = useState(false),
     [message, notify] = useState("");
+  const pathname = usePathname();
+  const page = Math.max(0, paths.indexOf(pathname));
+  function go(index: number) {
+    if (paths[index] !== pathname) window.history.pushState(null, "", paths[index]);
+  }
   async function reload() {
     const d = await api("state");
     setData(d);
@@ -267,11 +280,26 @@ export default function Page() {
     }
   }
   useEffect(() => {
-    void api("session")
-      .then((s) => (s.logged ? reload() : undefined))
-      .catch((e) => notify(String(e)))
-      .finally(() => setReady(true));
+    let active = true;
+    async function initialize() {
+      const session = await api("session");
+      if (!active) return;
+      if (session.logged) {
+        await reload();
+        if (active && location.pathname === "/connexion")
+          window.history.replaceState(null, "", destination());
+      } else if (location.pathname !== "/connexion") {
+        window.history.replaceState(null, "", "/connexion?retour=" + encodeURIComponent(location.pathname));
+      }
+      if (active) setReady(true);
+    }
+    void initialize().catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
   }, []);
+  useEffect(() => {
+    if (ready && !data && pathname !== "/connexion" && location.pathname !== "/connexion")
+      window.history.replaceState(null, "", "/connexion?retour=" + encodeURIComponent(pathname));
+  }, [ready, data, pathname]);
   useEffect(() => {
     function close(e: KeyboardEvent) {
       if (e.key === "Escape") {
@@ -296,6 +324,7 @@ export default function Page() {
       Jobflow
     </div>
   );
+  if (!ready) return <main className="login">{failed ? <button onClick={() => location.reload()}>Réessayer</button> : <div role="status">Chargement…</div>}</main>;
   if (!data)
     return (
       <main className="login">
@@ -308,6 +337,7 @@ export default function Page() {
             void run(async () => {
               await api("login", form);
               await reload();
+              window.history.replaceState(null, "", destination());
             });
           }}
         >
@@ -544,7 +574,7 @@ export default function Page() {
           onClick={() =>
             run(async () => {
               await api("logout", {});
-              location.reload();
+              location.replace("/connexion");
             })
           }
         >
