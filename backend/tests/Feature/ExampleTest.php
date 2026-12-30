@@ -33,6 +33,26 @@ class ExampleTest extends TestCase
         $this->getJson('/api/state')->assertJsonPath('settings.connected', true);
     }
 
+    public function test_company_directory(): void
+    {
+        $this->actingAs(User::factory()->create());
+        $rows = [['name' => 'Acme', 'email' => 'A@example.org'], ['name' => 'ACME!'],
+            ['name' => 'Other', 'email' => 'a@example.org'], ['name' => 'Free']];
+        $this->postJson('/api/companies', compact('rows') + ['approved' => []])->assertJsonPath('count', 3);
+        $other = Company::whereName('Other')->firstOrFail();
+        $this->assertArrayNotHasKey('email', $other->data);
+        $this->assertStringContainsString('Acme', $other->data['notes']);
+        $ids = Company::orderBy('id')->pluck('id')->all();
+        $this->postJson('/api/companies/availability', ['ids' => [0], 'disabled' => true])->assertUnprocessable();
+        foreach ([true, false] as $disabled) {
+            $this->postJson('/api/companies/availability', compact('ids', 'disabled'))->assertJsonPath('changed', 3);
+            $this->assertSame(3, Company::where('disabled', $disabled)->count());
+            $this->postJson('/api/companies', ['rows' => [$rows[2]], 'id' => $ids[1]])->assertUnprocessable();
+        }
+        $this->expectException(\Illuminate\Database\UniqueConstraintViolationException::class);
+        Company::whereKey($ids[1])->update(['data' => json_encode(['email' => 'a@example.org'])]);
+    }
+
     public function test_pipeline(): void
     {
         Http::preventStrayRequests();

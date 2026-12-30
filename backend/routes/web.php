@@ -33,7 +33,7 @@ Route::prefix('api')->group(function () {
         Route::get('state', function () {
             $settings = Setting::firstOrCreate(['id' => 1], ['data' => []])->data;
 
-            return ['companies' => Company::with('categories')->orderBy('name')->get()->map(fn ($c) => ['id' => $c->id, 'name' => $c->name, 'categories' => $c->categories->pluck('name')] + $c->data),
+            return ['companies' => Company::with('categories')->orderBy('name')->get()->map(fn ($c) => ['id' => $c->id, 'name' => $c->name, 'disabled' => (bool) $c->disabled, 'categories' => $c->categories->pluck('name')] + $c->data),
                 'categories' => Category::orderBy('name')->pluck('name'),
                 'applications' => Application::latest('id')->get(), 'cvs' => Cv::orderByDesc('favorite')->get(),
                 'settings' => array_intersect_key($settings, array_flip(['signature', 'profile', 'preferences', 'client_id', 'redirect_uri'])) + ['connected' => isset($settings['refresh_token']), 'secret' => isset($settings['client_secret']), 'ai' => isset($settings['key'])]];
@@ -58,10 +58,20 @@ Route::prefix('api')->group(function () {
 
             return DB::transaction(fn () => Directory::rows($v['rows'], $v['approved'] ?? null, $v['id'] ?? null));
         });
-        Route::delete('companies/{company}', function (Company $company) {
-            $company->delete();
+        Route::post('companies/availability', function (Request $r) {
+            $v = $r->validate([
+                'ids' => 'required|array|min:1|max:500',
+                'ids.*' => 'integer|distinct|exists:companies,id',
+                'disabled' => 'required|boolean',
+            ]);
 
-            return [];
+            return DB::transaction(function () use ($v) {
+                $query = Company::whereIn('id', $v['ids'])->where('disabled', ! $v['disabled']);
+                $changed = $query->update(['disabled' => $v['disabled']]);
+                abort_unless($changed === count($v['ids']), 409, 'Liste modifiée. Actualisez la page.');
+
+                return ['changed' => $changed];
+            });
         });
         Route::post('cv', function (Request $r) {
             $r->validate(['file' => 'required|file|max:5120|extensions:pdf,docx|mimes:pdf,docx,zip']);
@@ -102,7 +112,8 @@ return [];
 
             return DB::transaction(function () use ($r, $data) {
                 Setting::lockForUpdate()->findOrFail(1);
-                $c = Company::findOrFail($data['company_id']);
+                $c = Company::lockForUpdate()->findOrFail($data['company_id']);
+                abort_if($c->disabled, 422, 'Entreprise désactivée');
                 $recipient = strtolower($c->data['email'] ?? '') ?: null;
                 $last = Application::where('company_id', $c->id)->when($recipient, fn ($q) => $q->orWhere('recipient', $recipient))->max('id');
                 abort_if($last && $r->integer('reviewed') != $last, 409, 'Candidature existante. Vérifiez l’historique.');

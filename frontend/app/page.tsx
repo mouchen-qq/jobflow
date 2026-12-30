@@ -18,6 +18,7 @@ import {
   ChevronRight,
   MapPin,
   Star,
+  Archive,
   Trash2,
   Clock,
   Mail,
@@ -54,7 +55,7 @@ async function api(path: string, data?: Row, method = data ? "POST" : "GET") {
   if (!res.ok || result.message) throw Error(result.message || "Erreur");
   return result;
 }
-const paths = ["/", "/entreprises", "/candidatures", "/cv", "/parametres"];
+const paths = ["/", "/entreprises", "/candidatures", "/cv", "/parametres", "/desactivees"];
 function destination() {
   const next = new URLSearchParams(location.search).get("retour") ?? "/";
   return paths.includes(next) ? next : "/";
@@ -65,8 +66,9 @@ const sections = [
   "Candidatures",
   "Mes CV",
   "Paramètres",
+  "Désactivées",
 ];
-const icons = [LayoutDashboard, Building2, Send, Files, Settings];
+const icons = [LayoutDashboard, Building2, Send, Files, Settings, Archive];
 const statuses = [
   "Réponse",
   "Entretien",
@@ -257,7 +259,9 @@ export default function Page() {
     [message, notify] = useState("");
   const pathname = usePathname();
   const page = Math.max(0, paths.indexOf(pathname));
+  const [selection, selectIds] = useState<number[]>([]);
   function go(index: number) {
+    selectIds([]);
     if (paths[index] !== pathname) window.history.pushState(null, "", paths[index]);
   }
   async function reload() {
@@ -363,7 +367,9 @@ export default function Page() {
       a.sent_at &&
       new Date(a.sent_at).getTime() + a.days * 86400000 <= new Date().getTime(),
   );
+  const inactive = page === 5;
   const list = companies
+    .filter((c) => Boolean(c.disabled) === inactive)
     .map(
       (c) =>
         ({
@@ -389,6 +395,16 @@ export default function Page() {
         String(a[sort] || "").localeCompare(String(b[sort] || ""), "fr") *
         (desc ? -1 : 1),
     );
+  const selected = list.filter(c => selection.includes(c.id)).map(c => c.id);
+  const action = inactive ? "Réactiver" : "Désactiver";
+  function changeAvailability(ids: number[], disabled: boolean) {
+    if (!ids.length || busy || !confirm((disabled ? "Désactiver" : "Réactiver") + " " + ids.length + " entreprise(s) ?")) return;
+    void run(async () => {
+      await mutate("companies/availability", {ids, disabled});
+      selectIds([]);
+      edit(undefined);
+    });
+  }
   function open(c: Row, view = 0) {
     edit(c);
     show(view);
@@ -439,6 +455,7 @@ export default function Page() {
     .filter(Boolean)
     .join("\n");
   async function save() {
+    if (current?.disabled) throw Error("Entreprise désactivée");
     const existing = applications.find(
       (a) =>
         a.company_id === current?.id ||
@@ -563,7 +580,7 @@ export default function Page() {
                 <Icon size={17} />
                 <span className="full">{s}</span>
                 <span className="mini">
-                  {["Accueil", "Sociétés", "Suivi", "CV", "Réglages"][i]}
+                  {["Accueil", "Sociétés", "Suivi", "CV", "Réglages", "Inactives"][i]}
                 </span>
               </button>
             );
@@ -607,7 +624,7 @@ export default function Page() {
           {page === 0 && (
             <div className="stats">
               {[
-                companies.length,
+                companies.filter(c => !c.disabled).length,
                 applications.filter((a) => a.status === "À envoyer").length,
                 applications.filter((a) => a.status === "En attente").length,
                 due.length,
@@ -629,14 +646,14 @@ export default function Page() {
               })}
             </div>
           )}
-          {page < 2 && (
+          {(page < 2 || inactive) && (
             <>
               <div className="title">
                 <h2>
                   Répertoire <em>{list.length}</em>
                 </h2>
                 <div className="actions">
-                  <label className="button">
+                  {!inactive && <label className="button">
                     <Upload size={15} />
                     Importer
                     <input
@@ -649,7 +666,7 @@ export default function Page() {
                         if (f) void run(async () => stage(await parse(f)));
                       }}
                     />
-                  </label>
+                  </label>}
                   <button onClick={() => download(list, "xlsx")}>
                     <Download size={15} />
                     Excel
@@ -689,6 +706,15 @@ export default function Page() {
                   </select>
                 ))}
               </div>
+              <div className="actions bulk">
+                <label><input type="checkbox" disabled={!list.length || busy}
+                  checked={!!list.length && selected.length === list.length}
+                  onChange={e => selectIds(e.target.checked ? list.map(c => c.id) : [])} />
+                  Tout sélectionner ({list.length})</label>
+                <button disabled={!selected.length || busy} onClick={() => changeAvailability(selected, !inactive)}>
+                  {action} ({selected.length})
+                </button>
+              </div>
               <div className="tablebox">
                 <table>
                   <thead>
@@ -717,7 +743,11 @@ export default function Page() {
                   <tbody>
                     {list.map((c, i) => (
                       <tr key={c.id} onClick={() => open(c)}>
-                        <td>
+                        <td><div className="pick">
+                          <input type="checkbox" aria-label={"Sélectionner " + c.name}
+                            checked={selection.includes(c.id)} disabled={busy}
+                            onClick={e => e.stopPropagation()}
+                            onChange={e => selectIds(e.target.checked ? [...selected, c.id] : selected.filter(id => id !== c.id))} />
                           <button>
                             <i className={"tile t" + (i % 5)}>
                               {c.name.slice(0, 2).toUpperCase()}
@@ -727,7 +757,7 @@ export default function Page() {
                               <small>{c.email || "E-mail manquant"}</small>
                             </span>
                           </button>
-                        </td>
+                        </div></td>
                         <td>{c.categories.join(" · ") || "—"}</td>
                         <td>{c.location || "—"}</td>
                         <td>
@@ -1025,16 +1055,8 @@ export default function Page() {
                     Enregistrer
                   </button>
                   {current.id && (
-                    <button
-                      onClick={() =>
-                        confirm("Supprimer la fiche ?") &&
-                        run(async () => {
-                          await mutate("companies/" + current.id, {}, "DELETE");
-                          edit(undefined);
-                        })
-                      }
-                    >
-                      Supprimer
+                    <button disabled={busy} onClick={() => changeAvailability([current.id], !current.disabled)}>
+                      {current.disabled ? "Réactiver" : "Désactiver"}
                     </button>
                   )}
                 </div>
@@ -1100,7 +1122,7 @@ export default function Page() {
               <div className="entry" key={i}>
                 {p.name}
                 <small>
-                  {p.error ||
+                  {p.error || p.warning ||
                     (p.missing.length
                       ? "Manque : " + p.missing.join(", ")
                       : "Complet")}

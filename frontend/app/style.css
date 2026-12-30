@@ -530,3 +530,7 @@ p {
     gap: 7px;
   }
 }
+
+.bulk { margin: 12px 0; flex-wrap: wrap; }
+.bulk label, .pick { display: flex; align-items: center; gap: 10px; }
+.bulk input, .pick input { width: 16px; height: 16px; flex: none; cursor: pointer; }

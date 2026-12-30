@@ -18,6 +18,10 @@ class Directory
     {
         $names = Company::when($id, fn ($q) => $q->where('id', '!=', $id))->pluck('name', 'normalized')->all();
         $domains = Company::when($id, fn ($q) => $q->where('id', '!=', $id))->whereNotNull('domain')->pluck('name', 'domain')->all();
+        $emails = [];
+        foreach (Company::when($id, fn ($q) => $q->where('id', '!=', $id))->get(['name', 'data']) as $company) {
+            $emails[strtolower(trim($company->data['email'] ?? ''))] = $company->name;
+        }
         $tags = Category::pluck('id', 'normalized')->all();
         $preview = [];
         $new = [];
@@ -35,17 +39,35 @@ class Directory
             $domain = $error ? null : (preg_replace('/^www\./', '', strtolower(parse_url($row['website'] ?? '', PHP_URL_HOST) ?? '')) ?: null);
             $dup = $names[$key] ?? $domains[$domain] ?? null;
             $error = $error ?: (! $key ? 'Nom invalide' : ($dup ? "Doublon : $dup" : ''));
-            $preview[] = ['name' => is_string($name) ? $name : '?', 'error' => $error, 'missing' => array_values(array_filter(['email', 'contact', 'sources'], fn ($k) => empty($row[$k])))];
+            $warning = null;
+            $email = $error ? '' : strtolower(trim($row['email'] ?? ''));
+            if ($email !== '' && isset($emails[$email])) {
+                $conflict = 'E-mail déjà utilisé par '.$emails[$email];
+                if ($id || count($rows) === 1) {
+                    $error = $conflict;
+                } else {
+                    $warning = $conflict.' — import sans adresse, à vérifier';
+                    $email = '';
+                }
+            }
+            $preview[] = ['name' => is_string($name) ? $name : '?', 'error' => $error, 'warning' => $warning, 'missing' => array_values(array_filter(['email', 'contact', 'sources'], fn ($k) => empty($row[$k])))];
             if ($error) {
                 abort_if($id, 422, $error);
 
                 continue;
+            }
+            if ($email !== '') {
+                $emails[$email] = $name;
             }
             $names[$key] = $name;
             if ($domain) {
                 $domains[$domain] = $name;
             }
             $data = $v->validated();
+            if ($warning) {
+                unset($data['email'], $data['email_type']);
+                $data['notes'] = trim(($data['notes'] ?? '')."\n".$warning);
+            }
             $ids = [];
             foreach ($data['categories'] ?? [] as $tag) {
                 $k = self::key($tag);
